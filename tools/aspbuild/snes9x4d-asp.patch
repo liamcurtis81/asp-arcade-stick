@@ -649,10 +649,10 @@ index 0000000..b89c900
 +#endif
 diff --git a/dingux-sdl/asp_fbout.h b/dingux-sdl/asp_fbout.h
 new file mode 100644
-index 0000000..a9d12a1
+index 0000000..bba0ea2
 --- /dev/null
 +++ b/dingux-sdl/asp_fbout.h
-@@ -0,0 +1,605 @@
+@@ -0,0 +1,667 @@
 +/* asp_fbout.h - write frames straight to /dev/fb0 at the stride the display
 + * driver actually reports, bypassing SDL's video surface.
 + *
@@ -714,6 +714,13 @@ index 0000000..a9d12a1
 +static int   asp_fb_ready;
 +static int   asp_fb_fd = -1;     /* kept open for the vblank wait */
 +static int   asp_fb_vsync_ok = 1;
++/* Page flipping (asp_screen.cfg page_flip=1): draw into the page that is not
++ * on show, then pan the display to it. This driver accepts FBIO_WAITFORVSYNC
++ * but returns at once, so waiting cannot stop the picture changing halfway
++ * down the panel; a pan is taken up by the hardware at the next frame. */
++static struct fb_var_screeninfo asp_fb_var;
++static long  asp_fb_page[2];
++static int   asp_fb_flip_on, asp_fb_back;
 +
 +/* Set from asp_screen.cfg before asp_fb_open(). */
 +static int asp_fb_mode_cfg;
@@ -823,6 +830,11 @@ index 0000000..a9d12a1
 +	v.yoffset = 0;
 +	if (ioctl(fd, FBIOPAN_DISPLAY, &v) == 0) {
 +		asp_fb_origin = 0;
++		asp_fb_var = v;
++		/* Second page: the driver counts pan offsets in its own
++		 * line_length, so page 1 starts yres of those lines in. */
++		if (v.yres_virtual >= 2 * v.yres)
++			asp_fb_page[1] = (long)v.yres * (long)f.line_length;
 +	} else {
 +		fprintf(stderr, "asp-fbout: pan to page 0 refused (%s); "
 +			"using the live page at yoffset %u\n",
@@ -911,6 +923,56 @@ index 0000000..a9d12a1
 +	asp_fb_vsync_ok = 0;
 +	fprintf(stderr, "asp-fbout: no vblank wait on this driver (%s); "
 +		"drawing unsynchronised\n", strerror(errno));
++}
++
++static void asp_fb_flip_setup(void)
++{
++	long need;
++	static int tried;
++	if (asp_fb_flip_on || tried) return;
++	tried = 1;
++	if (!asp_fb_ready || asp_fb_page[1] == 0) {
++		fprintf(stderr, "asp-fbout: page flipping not possible here\n");
++		return;
++	}
++	need = asp_fb_page[1] + (long)asp_fb_h * asp_fb_stride;
++	if (need > asp_fb_len) {
++		fprintf(stderr, "asp-fbout: second page does not fit (%ld > %ld)\n", need, asp_fb_len);
++		asp_fb_page[1] = 0;
++		return;
++	}
++	/* Start the hidden page as a copy of the live one, borders included. */
++	memcpy(asp_fb_mem + asp_fb_page[1], asp_fb_mem + asp_fb_page[0],
++		(size_t)asp_fb_h * asp_fb_stride);
++	asp_fb_flip_on = 1;
++	asp_fb_back = 1;
++	asp_fb_origin = asp_fb_page[1];
++	fprintf(stderr, "asp-fbout: page flipping on, second page at %ld\n", asp_fb_page[1]);
++}
++
++/* Show the page just drawn; the next frame goes to the other one. */
++static void asp_fb_flip_show(void)
++{
++	if (!asp_fb_flip_on) return;
++	asp_fb_var.yoffset = asp_fb_back ? asp_fb_var.yres : 0;
++	if (ioctl(asp_fb_fd, FBIOPAN_DISPLAY, &asp_fb_var) != 0) {
++		fprintf(stderr, "asp-fbout: pan refused (%s); page flipping off\n", strerror(errno));
++		asp_fb_flip_on = 0;
++		asp_fb_origin = asp_fb_page[0];
++		asp_fb_var.yoffset = 0;
++		ioctl(asp_fb_fd, FBIOPAN_DISPLAY, &asp_fb_var);
++		return;
++	}
++	asp_fb_back ^= 1;
++	asp_fb_origin = asp_fb_page[asp_fb_back];
++}
++
++/* Overlays (manual, cheats) draw straight onto the screen in a loop of their
++ * own: point them at the page on show while they run. */
++static void asp_fb_flip_hold(int hold)
++{
++	if (!asp_fb_flip_on) return;
++	asp_fb_origin = asp_fb_page[hold ? !asp_fb_back : asp_fb_back];
 +}
 +
 +static inline unsigned char *asp_fb_row(int y)
@@ -2970,10 +3032,10 @@ index 0000000..639e467
 +
 +#endif
 diff --git a/dingux-sdl/sdlaudio.cpp b/dingux-sdl/sdlaudio.cpp
-index de13404..b413930 100644
+index de13404..de182ea 100644
 --- a/dingux-sdl/sdlaudio.cpp
 +++ b/dingux-sdl/sdlaudio.cpp
-@@ -1,106 +1,127 @@
+@@ -1,106 +1,205 @@
 -//===============================================================================================
 -// SOUND
 -//===============================================================================================
@@ -3079,6 +3141,8 @@ index de13404..b413930 100644
 -
 -void S9xGenerateSound ()
 -{
+-} 
+\ No newline at end of file
 +//===============================================================================================
 +// SOUND
 +//===============================================================================================
@@ -3117,6 +3181,74 @@ index de13404..b413930 100644
 +
 +#ifdef ASP_BUILD
 +#include <sys/time.h>
++#include "memmap.h"
++/* sound_ring=1 (asp_screen.cfg): the sound is mixed on the emulation thread
++ * as the scanlines run (S9xGenerateSound below) into a ring, and the device
++ * callback only copies out of it. Mixing in the callback took the sound
++ * chip's state at whatever moment the callback ran; this device calls it in
++ * bursts (four buffers back to back, then ~50 ms of nothing), so notes
++ * started and stopped between bursts were lost or clipped - the chirpy
++ * sound effects - while long music notes survived. */
++extern int asp_sound_ring;
++volatile unsigned long asp_au_under;
++#define ASP_RING 32768                  /* int16 values, power of two */
++static int16 asp_ring[ASP_RING];
++static volatile unsigned asp_rw, asp_rr;
++static int16 asp_last[2];
++static double asp_acc, asp_adj = 1.0;
++static int16 asp_mixbuf[1024];
++
++static void asp_ring_pull(int16 *out, int n)
++{
++	unsigned avail = asp_rw - asp_rr, i, take = (unsigned)n < avail ? (unsigned)n : avail;
++	for (i = 0; i < take; i++)
++		out[i] = asp_ring[(asp_rr + i) & (ASP_RING - 1)];
++	__sync_synchronize();
++	asp_rr += take;
++	if (take >= 2) { asp_last[0] = out[take - 2]; asp_last[1] = out[take - 1]; }
++	if ((int)take < n) {
++		asp_au_under++;
++		for (i = take; (int)i < n; i++) out[i] = asp_last[i & 1];
++	}
++}
++
++/* Called by the CPU core every scanline when Settings.SoundSync is set. */
++void S9xGenerateSound ()
++{
++	static int lines;
++	if (!asp_sound_ring || !sound_i || so.mute_sound || !so.playback_rate) return;
++	{
++		double fps = Memory.ROMFramesPerSecond > 0 ? Memory.ROMFramesPerSecond : 60;
++		int lines_per_frame = fps < 55 ? 312 : 262;
++		/* fps is rounded (60): the real NTSC rate is 60.0988. */
++		double real_fps = fps < 55 ? 50.007 : 60.0988;
++		asp_acc += (double)so.playback_rate * (so.stereo ? 2 : 1) / (real_fps * lines_per_frame) * asp_adj;
++		if (++lines >= lines_per_frame) {
++			/* Once a frame, steer the fill towards four device buffers:
++			 * at most half a percent of pitch, inaudible. */
++			double target = (double)so.buffer_size * 2 * 4;
++			double fill = (double)(asp_rw - asp_rr);
++			double d = (target - fill) / target * 0.005;
++			if (d > 0.005) d = 0.005; if (d < -0.005) d = -0.005;
++			asp_adj = 1.0 + d;
++			lines = 0;
++		}
++	}
++	if (asp_acc < 128) return;
++	{
++		int n = ((int)asp_acc) & ~1, i;
++		unsigned w = asp_rw;
++		if (n > (int)(sizeof(asp_mixbuf) / sizeof(asp_mixbuf[0]))) n = sizeof(asp_mixbuf) / sizeof(asp_mixbuf[0]);
++		asp_acc -= n;
++		if (w - asp_rr + n > ASP_RING - 2) return;      /* full: drop */
++		S9xMixSamplesO ((uint8 *)asp_mixbuf, n, 0);
++		for (i = 0; i < n; i++)
++			asp_ring[(w + i) & (ASP_RING - 1)] = asp_mixbuf[i];
++		__sync_synchronize();
++		asp_rw = w + n;
++	}
++}
++#define ASP_HAVE_GENERATE_SOUND 1
 +/* For the stats line in sdlmain.cpp: callbacks, and the longest gap between
 + * two of them. A gap well over one buffer (1024 samples = 23 ms at 44100)
 + * means the sound thread was held up and the device ran dry. */
@@ -3139,6 +3271,14 @@ index de13404..b413930 100644
 +	}
 +#endif
 +	SDL_LockMutex(sound_mutex);
++#ifdef ASP_BUILD
++	if (asp_sound_ring) {
++		asp_ring_pull((int16 *)stream, len / 2);
++		SDL_CondSignal(sound_cv);
++		SDL_UnlockMutex(sound_mutex);
++		return;
++	}
++#endif
 +	if(!so.mute_sound) S9xMixSamplesO (stream, len/2, 0);
 +	SDL_CondSignal(sound_cv);
 +	SDL_UnlockMutex(sound_mutex);
@@ -3203,12 +3343,14 @@ index de13404..b413930 100644
 +	else so.mute_sound = TRUE;
 +}
 +
++#ifndef ASP_HAVE_GENERATE_SOUND
 +void S9xGenerateSound ()
 +{
- } 
++}
++#endif 
 \ No newline at end of file
 diff --git a/dingux-sdl/sdlmain.cpp b/dingux-sdl/sdlmain.cpp
-index 70280c8..911f3bc 100644
+index 70280c8..157fc5a 100644
 --- a/dingux-sdl/sdlmain.cpp
 +++ b/dingux-sdl/sdlmain.cpp
 @@ -65,6 +65,9 @@
@@ -3394,7 +3536,7 @@ index 70280c8..911f3bc 100644
  	Settings.ApplyCheats = TRUE;
  	Settings.TurboMode = FALSE;
  	Settings.TurboSkipFrames = 15;
-@@ -304,6 +426,18 @@ int main (int argc, char **argv)
+@@ -304,6 +426,19 @@ int main (int argc, char **argv)
  	printf("Rom filename: %s\n", rom_filename);
  
  	S9xReadConfig();
@@ -3406,6 +3548,7 @@ index 70280c8..911f3bc 100644
 +	Settings.SoundBufferSize = asp_sound_buffer;
 +	Settings.DisableSampleCaching = asp_sample_cache ? FALSE : TRUE;
 +	Settings.AutoSaveDelay = 2;
++	Settings.SoundSync = TRUE;    /* drives S9xGenerateSound every scanline */
 +	fprintf(stderr, "asp: after the per-game config: rate index %d, buffer %d, sample cache %s\n",
 +		Settings.SoundPlaybackRate, Settings.SoundBufferSize,
 +		Settings.DisableSampleCaching ? "off" : "on");
@@ -3413,7 +3556,7 @@ index 70280c8..911f3bc 100644
  
  	Settings.HBlankStart = (256 * Settings.H_Max) / SNES_HCOUNTER_MAX;
  
-@@ -349,6 +483,9 @@ int main (int argc, char **argv)
+@@ -349,6 +484,9 @@ int main (int argc, char **argv)
  
  	if (rom_filename)
  	{
@@ -3423,7 +3566,7 @@ index 70280c8..911f3bc 100644
  		if (!Memory.LoadROM (rom_filename))
  		{
  			char dir [_MAX_DIR + 1];
-@@ -600,8 +737,155 @@ void S9xExit()
+@@ -600,8 +738,155 @@ void S9xExit()
  }
  
  Uint16 sfc_key[256];
@@ -3579,7 +3722,7 @@ index 70280c8..911f3bc 100644
  #ifdef CAANOO
  	keyssnes = SDL_JoystickOpen(0);
  #else
-@@ -641,6 +925,7 @@ void S9xInitInputDevices ()
+@@ -641,6 +926,7 @@ void S9xInitInputDevices ()
  	sfc_key[UP_1] = DINGOO_BUTTON_UP;
  	sfc_key[DOWN_1] = DINGOO_BUTTON_DOWN;
  #endif
@@ -3587,7 +3730,7 @@ index 70280c8..911f3bc 100644
  
  	int i = 0;
  	char *envp, *j;
-@@ -691,6 +976,10 @@ const char *S9xGetSnapshotDirectory ()
+@@ -691,6 +977,10 @@ const char *S9xGetSnapshotDirectory ()
  	static char filename [PATH_MAX];
  	const char *snapshot;
  
@@ -3598,7 +3741,7 @@ index 70280c8..911f3bc 100644
  	if (!(snapshot = getenv ("SNES9X_SNAPSHOT_DIR")) &&
  	!(snapshot = getenv ("SNES96_SNAPSHOT_DIR")))
  	{
-@@ -821,8 +1110,323 @@ bool8_32 S9xInitUpdate ()
+@@ -821,8 +1111,337 @@ bool8_32 S9xInitUpdate ()
  	return (TRUE);
  }
  
@@ -3650,7 +3793,7 @@ index 70280c8..911f3bc 100644
 +/* Stats line every 30 s: how many frames were emulated and drawn, time spent
 + * waiting for the display, the sound thread's longest gap, load and clocks. */
 +static unsigned long asp_st_frames, asp_st_drawn, asp_st_vwait_us;
-+extern volatile unsigned long asp_au_calls, asp_au_maxgap_us, asp_au_late;
++extern volatile unsigned long asp_au_calls, asp_au_maxgap_us, asp_au_late, asp_au_under;
 +static void asp_st_tick(void)
 +{
 +	static struct timeval t0;
@@ -3670,17 +3813,19 @@ index 70280c8..911f3bc 100644
 +		la[strcspn(la, "\n")] = 0;
 +		period++;
 +		fprintf(stderr, "asp: stats %ds: emulated %.1f fps, drawn %.1f fps, vsync wait %.1f ms/drawn frame, "
-+			"sound callbacks %lu (late %lu, longest gap %.1f ms), load %s, cpu0 %s cpu1 %s kHz\n",
++			"sound callbacks %lu (late %lu, longest gap %.1f ms, ran dry %lu), load %s, cpu0 %s cpu1 %s kHz\n",
 +			period * 30, asp_st_frames / el, asp_st_drawn / el,
 +			asp_st_drawn ? asp_st_vwait_us / 1000.0 / asp_st_drawn : 0.0,
-+			asp_au_calls, asp_au_late, asp_au_maxgap_us / 1000.0, la, f0, f1);
++			asp_au_calls, asp_au_late, asp_au_maxgap_us / 1000.0, asp_au_under, la, f0, f1);
 +		fflush(stderr);
 +		asp_st_frames = asp_st_drawn = asp_st_vwait_us = 0;
-+		asp_au_calls = asp_au_late = asp_au_maxgap_us = 0;
++		asp_au_calls = asp_au_late = asp_au_maxgap_us = asp_au_under = 0;
 +		t0 = now;
 +	}
 +}
 +static int asp_vsync = 0;
++static int asp_page_flip = 0;
++int asp_sound_ring = 0;
 +#include "asp_fbout.h"
 +#include "asp_crt.h"
 +static void asp_read_screen_cfg_file(void);
@@ -3747,6 +3892,12 @@ index 70280c8..911f3bc 100644
 +		         sscanf(line, "sound_buffer=%d", &v) == 1) {
 +			if (v >= 128 && v <= 4096) asp_sound_buffer = v;
 +		}
++		else if (sscanf(line, "sound_ring = %d", &v) == 1 ||
++		         sscanf(line, "sound_ring=%d", &v) == 1)
++			asp_sound_ring = v;
++		else if (sscanf(line, "page_flip = %d", &v) == 1 ||
++		         sscanf(line, "page_flip=%d", &v) == 1)
++			asp_page_flip = v;
 +		else if (sscanf(line, "vsync = %d", &v) == 1 ||
 +		         sscanf(line, "vsync=%d", &v) == 1)
 +			asp_vsync = v;
@@ -3775,7 +3926,7 @@ index 70280c8..911f3bc 100644
 +	fprintf(stderr, "asp: fb_mode=%d panel_aspect=%d:%d\n",
 +		asp_fb_mode, asp_panel_w, asp_panel_h);
 +	fprintf(stderr, "asp: sound rate index %d\n", asp_sound_rate_idx);
-+	fprintf(stderr, "asp: sample_cache=%d vsync=%d sound_buffer=%d\n", asp_sample_cache, asp_vsync, asp_sound_buffer);
++	fprintf(stderr, "asp: sample_cache=%d vsync=%d sound_buffer=%d sound_ring=%d page_flip=%d\n", asp_sample_cache, asp_vsync, asp_sound_buffer, asp_sound_ring, asp_page_flip);
 +}
 +
 +/* ---- the game's manual, read in-game: hold Select + L for a second ---- */
@@ -3854,7 +4005,9 @@ index 70280c8..911f3bc 100644
 +	int held = asp_pad_mode ? ((jb(10) || jb(9)) && jb(6)) : (jb(8) && jb(3));
 +	asp_crt_poll(asp_pad_mode ? (jb(10) || jb(9)) : jb(8), asp_pad_mode ? asp_joy : NULL);
 +	if (asp_cheats_poll(asp_pad_mode ? (jb(10) || jb(9)) : jb(8), asp_pad_mode ? asp_joy : NULL)) {
++		asp_fb_flip_hold(1);
 +		cheats_show();
++		asp_fb_flip_hold(0);
 +		if (quit_now) S9xExit();
 +	}
 +	asp_frames_read++;
@@ -3864,7 +4017,9 @@ index 70280c8..911f3bc 100644
 +		if (since == 0) since = SDL_GetTicks();
 +		else if (since != 1 && SDL_GetTicks() - since > 1000) {
 +			since = 1;
++			asp_fb_flip_hold(1);
 +			manual_show();
++			asp_fb_flip_hold(0);
 +			if (quit_now) S9xExit();
 +		}
 +	} else
@@ -3914,15 +4069,17 @@ index 70280c8..911f3bc 100644
 +			gettimeofday(&b, NULL);
 +			asp_st_vwait_us += (b.tv_sec - a.tv_sec) * 1000000UL + b.tv_usec - a.tv_usec;
 +		}
++		if (asp_page_flip) asp_fb_flip_setup();
 +		asp_fb_present((const unsigned short *)GFX.Screen, sw, sh,
 +			GFX.Pitch / 2, ox, oy, dw, dh);
++		asp_fb_flip_show();
 +	}
 +	return (TRUE);
 +#else
  	uint32 spd = (Settings.SupportHiRes ? 256/2 : 0);
  	uint32 dpd = (screen->w - 256) / 2;
  	uint32 dpo = (screen->w - 256)/4 + (screen->h - 224)/2*screen->w/2;
-@@ -880,6 +1484,7 @@ bool8_32 S9xDeinitUpdate (int Width, int Height)
+@@ -880,6 +1499,7 @@ bool8_32 S9xDeinitUpdate (int Width, int Height)
  	SDL_UnlockSurface(screen);
  	SDL_Flip(screen);
  	return(TRUE);
@@ -3930,7 +4087,7 @@ index 70280c8..911f3bc 100644
  }
  
  #ifndef _ZAURUS
-@@ -967,6 +1572,9 @@ void S9xToggleSoundChannel (int c)
+@@ -967,6 +1587,9 @@ void S9xToggleSoundChannel (int c)
  
  void S9xSyncSpeed () // called from S9xMainLoop in ../cpuexec.cpp
  {
@@ -3940,7 +4097,7 @@ index 70280c8..911f3bc 100644
  #ifdef NETPLAY_SUPPORT
  	if (Settings.NetPlay && NetPlay.Connected)
  	{
-@@ -1089,6 +1697,37 @@ void S9xProcessEvents (bool8_32 block)
+@@ -1089,6 +1712,37 @@ void S9xProcessEvents (bool8_32 block)
  	{
  		switch(event.type)
  		{
@@ -3978,7 +4135,7 @@ index 70280c8..911f3bc 100644
  #ifdef CAANOO
  			// CAANOO -------------------------------------------------------------
  			case SDL_JOYBUTTONDOWN:
-@@ -1116,6 +1755,13 @@ void S9xProcessEvents (bool8_32 block)
+@@ -1116,6 +1770,13 @@ void S9xProcessEvents (bool8_32 block)
  #else
  			//DINGOO ------------------------------------------------------
  			case SDL_KEYDOWN:
@@ -3992,7 +4149,7 @@ index 70280c8..911f3bc 100644
  				keyssnes = SDL_GetKeyState(NULL);
  
  				//QUIT Emulator
-@@ -1188,7 +1834,68 @@ uint32 S9xReadJoypad (int which1)
+@@ -1188,7 +1849,68 @@ uint32 S9xReadJoypad (int which1)
  	if (which1 > 4)
  		return 0;
  

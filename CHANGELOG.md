@@ -7,6 +7,14 @@ which builds make it up.
 
 ## 2.3 (in progress) - 22 Nov 2026
 
+- SNES `sfc_emu_p14`: the stick's sound device calls back in bursts (four
+  buffers, then ~50 ms of nothing), and snes9x mixed inside the callback, so
+  notes started and stopped between bursts were lost: chirpy sound effects.
+  `sound_ring=1` mixes on the emulation thread every scanline into a ring
+  the callback copies from, with a +/-0.5% rate trim on the fill. The display
+  driver accepts FBIO_WAITFORVSYNC but returns at once (0.0 ms measured), so
+  `vsync` did nothing; `page_flip=1` draws to the hidden page and pans.
+
 - Saves round (7 Dec): every console emulator now writes battery saves beside
   the old file, flushes, renames and syncs, so a power-off can neither cut a
   save short nor lose it.
