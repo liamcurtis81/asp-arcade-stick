@@ -7,6 +7,12 @@ which builds make it up.
 
 ## 2.3 (in progress) - 22 Nov 2026
 
+- SNES `sfc_emu_p11`: two new `asp_screen.cfg` keys. `vsync=1` waits for the
+  display's vertical blank before drawing each frame (rolling line on
+  scrolling backgrounds, seen in Chrono Trigger). `sample_cache=0` stops
+  snes9x reusing decoded sound samples (suspected for Contra III's chirpy
+  sound effects). Both default to the old behaviour in the binary.
+
 - Saturn retired (26 Nov): page, game list entries and ROMs removed. The
   stick's PowerVR chip has a kernel driver on the system but no OpenGL ES
   libraries, so hardware drawing is not an option; software drawing cannot

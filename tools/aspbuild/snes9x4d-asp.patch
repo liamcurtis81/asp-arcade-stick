@@ -2970,7 +2970,7 @@ index 0000000..639e467
 +
 +#endif
 diff --git a/dingux-sdl/sdlmain.cpp b/dingux-sdl/sdlmain.cpp
-index 70280c8..52dc1e5 100644
+index 70280c8..acd62c1 100644
 --- a/dingux-sdl/sdlmain.cpp
 +++ b/dingux-sdl/sdlmain.cpp
 @@ -65,6 +65,9 @@
@@ -2983,7 +2983,7 @@ index 70280c8..52dc1e5 100644
  #include "memmap.h"
  #include "debug.h"
  #include "cpuexec.h"
-@@ -85,6 +88,17 @@ static void sync() { }
+@@ -85,6 +88,18 @@ static void sync() { }
  #else
  	uint8 *keyssnes;
  #endif
@@ -2996,12 +2996,13 @@ index 70280c8..52dc1e5 100644
 + * to be read before S9xInitSound runs. */
 +static void asp_read_screen_cfg(void);
 +extern int asp_sound_rate_idx;
++extern int asp_sample_cache;
 +static void asp_manual_setup(const char *rom);
 +#endif
  
  #ifdef NETPLAY_SUPPORT
  	static uint32	joypads[8];
-@@ -246,11 +260,81 @@ void S9xReadConfig()
+@@ -246,11 +261,81 @@ void S9xReadConfig()
  	fclose(fp);
  }
  
@@ -3083,7 +3084,7 @@ index 70280c8..52dc1e5 100644
  	if (argc < 2) {
  		S9xUsage ();
  	}
-@@ -258,7 +342,18 @@ int main (int argc, char **argv)
+@@ -258,7 +343,18 @@ int main (int argc, char **argv)
  	ZeroMemory (&Settings, sizeof (Settings));
  
  	Settings.JoystickEnabled = FALSE;
@@ -3102,7 +3103,21 @@ index 70280c8..52dc1e5 100644
  	Settings.Stereo = TRUE;
  	Settings.SoundSync = TRUE;
  	Settings.SoundBufferSize = 256;
-@@ -282,9 +377,12 @@ int main (int argc, char **argv)
+@@ -277,14 +373,26 @@ int main (int argc, char **argv)
+ 	Settings.FrameTimePAL = 20000;
+ 	Settings.FrameTimeNTSC = 16667;
+ 	Settings.FrameTime = Settings.FrameTimeNTSC;
++#ifdef ASP_BUILD
++	/* sample_cache=0 in asp_screen.cfg decodes every sound sample block
++	 * afresh. The cache reuses a decoded block whenever its compressed bytes
++	 * match, but BRR decoding depends on the samples before it, so a reused
++	 * block can come out wrong - suspected for Contra III's sound effects. */
++	Settings.DisableSampleCaching = asp_sample_cache ? FALSE : TRUE;
++	fprintf(stderr, "asp: sample cache %s\n", asp_sample_cache ? "on" : "off");
++#else
+ 	Settings.DisableSampleCaching = FALSE;
++#endif
+ 	Settings.DisableMasterVolume = FALSE;
  	Settings.Mouse = FALSE;	//TRUE
  	Settings.SuperScope = FALSE;
  	Settings.MultiPlayer5 = FALSE;
@@ -3118,7 +3133,7 @@ index 70280c8..52dc1e5 100644
  	Settings.SixteenBit = TRUE;
  	Settings.SupportHiRes = FALSE; //autodetected for known highres roms
  	Settings.NetPlay = FALSE;
-@@ -349,6 +447,9 @@ int main (int argc, char **argv)
+@@ -349,6 +457,9 @@ int main (int argc, char **argv)
  
  	if (rom_filename)
  	{
@@ -3128,7 +3143,7 @@ index 70280c8..52dc1e5 100644
  		if (!Memory.LoadROM (rom_filename))
  		{
  			char dir [_MAX_DIR + 1];
-@@ -600,8 +701,155 @@ void S9xExit()
+@@ -600,8 +711,155 @@ void S9xExit()
  }
  
  Uint16 sfc_key[256];
@@ -3284,7 +3299,7 @@ index 70280c8..52dc1e5 100644
  #ifdef CAANOO
  	keyssnes = SDL_JoystickOpen(0);
  #else
-@@ -641,6 +889,7 @@ void S9xInitInputDevices ()
+@@ -641,6 +899,7 @@ void S9xInitInputDevices ()
  	sfc_key[UP_1] = DINGOO_BUTTON_UP;
  	sfc_key[DOWN_1] = DINGOO_BUTTON_DOWN;
  #endif
@@ -3292,7 +3307,7 @@ index 70280c8..52dc1e5 100644
  
  	int i = 0;
  	char *envp, *j;
-@@ -691,6 +940,10 @@ const char *S9xGetSnapshotDirectory ()
+@@ -691,6 +950,10 @@ const char *S9xGetSnapshotDirectory ()
  	static char filename [PATH_MAX];
  	const char *snapshot;
  
@@ -3303,7 +3318,7 @@ index 70280c8..52dc1e5 100644
  	if (!(snapshot = getenv ("SNES9X_SNAPSHOT_DIR")) &&
  	!(snapshot = getenv ("SNES96_SNAPSHOT_DIR")))
  	{
-@@ -821,8 +1074,264 @@ bool8_32 S9xInitUpdate ()
+@@ -821,8 +1084,279 @@ bool8_32 S9xInitUpdate ()
  	return (TRUE);
  }
  
@@ -3346,6 +3361,12 @@ index 70280c8..52dc1e5 100644
 + * for, and if that proves too much for the SoC, 22050 (index 4) is an exact
 + * halving that SDL upconverts cheaply. */
 +int asp_sound_rate_idx = 6;
++/* asp_screen.cfg: sample_cache (1 = snes9x's default caching) and vsync
++ * (1 = wait for the display's vertical blank before drawing each frame, so
++ * the picture is not replaced halfway down the panel - the rolling line on
++ * scrolling backgrounds). */
++int asp_sample_cache = 1;
++static int asp_vsync = 0;
 +#include "asp_fbout.h"
 +#include "asp_crt.h"
 +static void asp_read_screen_cfg_file(void);
@@ -3405,6 +3426,12 @@ index 70280c8..52dc1e5 100644
 +		         sscanf(line, "panel_aspect=%d:%d", &pw, &ph) == 2) {
 +			if (pw > 0 && ph > 0) { asp_panel_w = pw; asp_panel_h = ph; }
 +		}
++		else if (sscanf(line, "sample_cache = %d", &v) == 1 ||
++		         sscanf(line, "sample_cache=%d", &v) == 1)
++			asp_sample_cache = v;
++		else if (sscanf(line, "vsync = %d", &v) == 1 ||
++		         sscanf(line, "vsync=%d", &v) == 1)
++			asp_vsync = v;
 +		else if (sscanf(line, "sound_rate = %d", &v) == 1 ||
 +		         sscanf(line, "sound_rate=%d", &v) == 1) {
 +			static const int rates[8] =
@@ -3430,6 +3457,7 @@ index 70280c8..52dc1e5 100644
 +	fprintf(stderr, "asp: fb_mode=%d panel_aspect=%d:%d\n",
 +		asp_fb_mode, asp_panel_w, asp_panel_h);
 +	fprintf(stderr, "asp: sound rate index %d\n", asp_sound_rate_idx);
++	fprintf(stderr, "asp: sample_cache=%d vsync=%d\n", asp_sample_cache, asp_vsync);
 +}
 +
 +/* ---- the game's manual, read in-game: hold Select + L for a second ---- */
@@ -3560,6 +3588,8 @@ index 70280c8..52dc1e5 100644
 +					"normally 256x224)\n", sw, sh);
 +			}
 +		}
++		if (asp_vsync)
++			asp_fb_wait_vsync();
 +		asp_fb_present((const unsigned short *)GFX.Screen, sw, sh,
 +			GFX.Pitch / 2, ox, oy, dw, dh);
 +	}
@@ -3568,7 +3598,7 @@ index 70280c8..52dc1e5 100644
  	uint32 spd = (Settings.SupportHiRes ? 256/2 : 0);
  	uint32 dpd = (screen->w - 256) / 2;
  	uint32 dpo = (screen->w - 256)/4 + (screen->h - 224)/2*screen->w/2;
-@@ -880,6 +1389,7 @@ bool8_32 S9xDeinitUpdate (int Width, int Height)
+@@ -880,6 +1414,7 @@ bool8_32 S9xDeinitUpdate (int Width, int Height)
  	SDL_UnlockSurface(screen);
  	SDL_Flip(screen);
  	return(TRUE);
@@ -3576,7 +3606,7 @@ index 70280c8..52dc1e5 100644
  }
  
  #ifndef _ZAURUS
-@@ -1089,6 +1599,37 @@ void S9xProcessEvents (bool8_32 block)
+@@ -1089,6 +1624,37 @@ void S9xProcessEvents (bool8_32 block)
  	{
  		switch(event.type)
  		{
@@ -3614,7 +3644,7 @@ index 70280c8..52dc1e5 100644
  #ifdef CAANOO
  			// CAANOO -------------------------------------------------------------
  			case SDL_JOYBUTTONDOWN:
-@@ -1116,6 +1657,13 @@ void S9xProcessEvents (bool8_32 block)
+@@ -1116,6 +1682,13 @@ void S9xProcessEvents (bool8_32 block)
  #else
  			//DINGOO ------------------------------------------------------
  			case SDL_KEYDOWN:
@@ -3628,7 +3658,7 @@ index 70280c8..52dc1e5 100644
  				keyssnes = SDL_GetKeyState(NULL);
  
  				//QUIT Emulator
-@@ -1188,7 +1736,68 @@ uint32 S9xReadJoypad (int which1)
+@@ -1188,7 +1761,68 @@ uint32 S9xReadJoypad (int which1)
  	if (which1 > 4)
  		return 0;
  
