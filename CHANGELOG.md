@@ -7,6 +7,13 @@ which builds make it up.
 
 ## 2.3 (in progress) - 22 Nov 2026
 
+- SNES `sfc_emu_p12`: snes9x loaded a whole saved Settings struct per game
+  after `asp_screen.cfg` was read, silently undoing the card's sound settings
+  for any game played before; they are now applied again on top. New
+  `sound_buffer` key (card set to 512 samples, was a fixed 256 = 5.8 ms) and
+  a stats line every 30 s (emulated/drawn fps, vsync wait, late sound
+  callbacks, load, clocks).
+
 - SNES `sfc_emu_p11`: two new `asp_screen.cfg` keys. `vsync=1` waits for the
   display's vertical blank before drawing each frame (rolling line on
   scrolling backgrounds, seen in Chrono Trigger). `sample_cache=0` stops
