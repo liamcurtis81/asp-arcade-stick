@@ -7,6 +7,21 @@ which builds make it up.
 
 ## 2.3 (in progress) - 22 Nov 2026
 
+- Saves round (7 Dec): every console emulator now writes battery saves beside
+  the old file, flushes, renames and syncs, so a power-off can neither cut a
+  save short nor lose it.
+  - NES `fc_emu_p10`: saves were written only on exit, into an unset
+    `$HOME`; now under the firmware's save directory (`<save>/nes/.fceux`),
+    once a game stops changing them (at most every 30 s for games that use
+    battery RAM as work memory), on a writer thread.
+  - Mega Drive `md_emu_p11`: same timing; saves were only written on exit.
+  - SNES `sfc_emu_p13`: autosave 2 s after a change (was 30 s).
+  - PlayStation `psx_emu_p19`: sync after the memory card rename; waits for
+    vblank on the picture thread. A real BIOS (`psxonpsp660.bin`, the
+    owner's) now sits beside it in place of the built-in HLE BIOS.
+  - GBA `gba_emu_p7`: sync after the save rename; `vsync` key.
+  - `vsync=1` set in the NES and GBA `asp_screen.cfg`.
+
 - SNES `sfc_emu_p12`: snes9x loaded a whole saved Settings struct per game
   after `asp_screen.cfg` was read, silently undoing the card's sound settings
   for any game played before; they are now applied again on top. New

@@ -3208,7 +3208,7 @@ index de13404..b413930 100644
  } 
 \ No newline at end of file
 diff --git a/dingux-sdl/sdlmain.cpp b/dingux-sdl/sdlmain.cpp
-index 70280c8..1fb701c 100644
+index 70280c8..911f3bc 100644
 --- a/dingux-sdl/sdlmain.cpp
 +++ b/dingux-sdl/sdlmain.cpp
 @@ -65,6 +65,9 @@
@@ -3351,7 +3351,7 @@ index 70280c8..1fb701c 100644
  	Settings.CyclesPercentage = 100;
  	Settings.DisableSoundEcho = FALSE;
  	Settings.APUEnabled = Settings.NextAPUEnabled = TRUE;
-@@ -277,14 +380,26 @@ int main (int argc, char **argv)
+@@ -277,20 +380,39 @@ int main (int argc, char **argv)
  	Settings.FrameTimePAL = 20000;
  	Settings.FrameTimeNTSC = 16667;
  	Settings.FrameTime = Settings.FrameTimeNTSC;
@@ -3381,7 +3381,20 @@ index 70280c8..1fb701c 100644
  	Settings.SixteenBit = TRUE;
  	Settings.SupportHiRes = FALSE; //autodetected for known highres roms
  	Settings.NetPlay = FALSE;
-@@ -304,6 +419,17 @@ int main (int argc, char **argv)
+ 	Settings.ServerName [0] = 0;
+ 	Settings.ThreadSound = FALSE;
++#ifdef ASP_BUILD
++	/* Seconds after the game last wrote its battery RAM before it is saved.
++	 * 30 lost saves whenever the stick was switched off within half a
++	 * minute of saving in the game. */
++	Settings.AutoSaveDelay = 2;
++#else
+ 	Settings.AutoSaveDelay = 30;
++#endif
+ 	Settings.ApplyCheats = TRUE;
+ 	Settings.TurboMode = FALSE;
+ 	Settings.TurboSkipFrames = 15;
+@@ -304,6 +426,18 @@ int main (int argc, char **argv)
  	printf("Rom filename: %s\n", rom_filename);
  
  	S9xReadConfig();
@@ -3392,6 +3405,7 @@ index 70280c8..1fb701c 100644
 +	Settings.SoundPlaybackRate = asp_sound_rate_idx;
 +	Settings.SoundBufferSize = asp_sound_buffer;
 +	Settings.DisableSampleCaching = asp_sample_cache ? FALSE : TRUE;
++	Settings.AutoSaveDelay = 2;
 +	fprintf(stderr, "asp: after the per-game config: rate index %d, buffer %d, sample cache %s\n",
 +		Settings.SoundPlaybackRate, Settings.SoundBufferSize,
 +		Settings.DisableSampleCaching ? "off" : "on");
@@ -3399,7 +3413,7 @@ index 70280c8..1fb701c 100644
  
  	Settings.HBlankStart = (256 * Settings.H_Max) / SNES_HCOUNTER_MAX;
  
-@@ -349,6 +475,9 @@ int main (int argc, char **argv)
+@@ -349,6 +483,9 @@ int main (int argc, char **argv)
  
  	if (rom_filename)
  	{
@@ -3409,7 +3423,7 @@ index 70280c8..1fb701c 100644
  		if (!Memory.LoadROM (rom_filename))
  		{
  			char dir [_MAX_DIR + 1];
-@@ -600,8 +729,155 @@ void S9xExit()
+@@ -600,8 +737,155 @@ void S9xExit()
  }
  
  Uint16 sfc_key[256];
@@ -3565,7 +3579,7 @@ index 70280c8..1fb701c 100644
  #ifdef CAANOO
  	keyssnes = SDL_JoystickOpen(0);
  #else
-@@ -641,6 +917,7 @@ void S9xInitInputDevices ()
+@@ -641,6 +925,7 @@ void S9xInitInputDevices ()
  	sfc_key[UP_1] = DINGOO_BUTTON_UP;
  	sfc_key[DOWN_1] = DINGOO_BUTTON_DOWN;
  #endif
@@ -3573,7 +3587,7 @@ index 70280c8..1fb701c 100644
  
  	int i = 0;
  	char *envp, *j;
-@@ -691,6 +968,10 @@ const char *S9xGetSnapshotDirectory ()
+@@ -691,6 +976,10 @@ const char *S9xGetSnapshotDirectory ()
  	static char filename [PATH_MAX];
  	const char *snapshot;
  
@@ -3584,7 +3598,7 @@ index 70280c8..1fb701c 100644
  	if (!(snapshot = getenv ("SNES9X_SNAPSHOT_DIR")) &&
  	!(snapshot = getenv ("SNES96_SNAPSHOT_DIR")))
  	{
-@@ -821,8 +1102,323 @@ bool8_32 S9xInitUpdate ()
+@@ -821,8 +1110,323 @@ bool8_32 S9xInitUpdate ()
  	return (TRUE);
  }
  
@@ -3908,7 +3922,7 @@ index 70280c8..1fb701c 100644
  	uint32 spd = (Settings.SupportHiRes ? 256/2 : 0);
  	uint32 dpd = (screen->w - 256) / 2;
  	uint32 dpo = (screen->w - 256)/4 + (screen->h - 224)/2*screen->w/2;
-@@ -880,6 +1476,7 @@ bool8_32 S9xDeinitUpdate (int Width, int Height)
+@@ -880,6 +1484,7 @@ bool8_32 S9xDeinitUpdate (int Width, int Height)
  	SDL_UnlockSurface(screen);
  	SDL_Flip(screen);
  	return(TRUE);
@@ -3916,7 +3930,7 @@ index 70280c8..1fb701c 100644
  }
  
  #ifndef _ZAURUS
-@@ -967,6 +1564,9 @@ void S9xToggleSoundChannel (int c)
+@@ -967,6 +1572,9 @@ void S9xToggleSoundChannel (int c)
  
  void S9xSyncSpeed () // called from S9xMainLoop in ../cpuexec.cpp
  {
@@ -3926,7 +3940,7 @@ index 70280c8..1fb701c 100644
  #ifdef NETPLAY_SUPPORT
  	if (Settings.NetPlay && NetPlay.Connected)
  	{
-@@ -1089,6 +1689,37 @@ void S9xProcessEvents (bool8_32 block)
+@@ -1089,6 +1697,37 @@ void S9xProcessEvents (bool8_32 block)
  	{
  		switch(event.type)
  		{
@@ -3964,7 +3978,7 @@ index 70280c8..1fb701c 100644
  #ifdef CAANOO
  			// CAANOO -------------------------------------------------------------
  			case SDL_JOYBUTTONDOWN:
-@@ -1116,6 +1747,13 @@ void S9xProcessEvents (bool8_32 block)
+@@ -1116,6 +1755,13 @@ void S9xProcessEvents (bool8_32 block)
  #else
  			//DINGOO ------------------------------------------------------
  			case SDL_KEYDOWN:
@@ -3978,7 +3992,7 @@ index 70280c8..1fb701c 100644
  				keyssnes = SDL_GetKeyState(NULL);
  
  				//QUIT Emulator
-@@ -1188,7 +1826,68 @@ uint32 S9xReadJoypad (int which1)
+@@ -1188,7 +1834,68 @@ uint32 S9xReadJoypad (int which1)
  	if (which1 > 4)
  		return 0;
  
@@ -11991,3 +12005,52 @@ index 0000000..dcc7c7f
 +WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 +------------------------------------------------------------------------------
 +*/
+diff --git a/memmap.cpp b/memmap.cpp
+index 2323645..cdd909f 100644
+--- a/memmap.cpp
++++ b/memmap.cpp
+@@ -43,6 +43,9 @@
+ 
+ #ifdef __linux
+ #include <unistd.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <limits.h>
+ #endif
+ 
+ #include "snes9x.h"
+@@ -1103,6 +1106,34 @@ bool8_32 CMemory::SaveSRAM (const char *filename)
+     if (size && *Memory.ROMFilename)
+     {
+ 	FILE *file;
++#ifdef ASP_BUILD
++	/* Write beside, flush, then rename and sync: a power-off mid-write can
++	 * no longer leave a truncated .srm, and the rename reaches the card
++	 * before the stick is switched off. Unchanged saves are not rewritten. */
++	{
++	    static uint8 *last;
++	    static int last_size;
++	    char tmp[PATH_MAX + 8];
++	    if (last && last_size == size && memcmp (last, ::SRAM, size) == 0)
++		return (TRUE);
++	    snprintf (tmp, sizeof (tmp), "%s.tmp", filename);
++	    if ((file = fopen (tmp, "wb")))
++	    {
++		size_t n = fwrite ((char *) ::SRAM, size, 1, file);
++		fflush (file);
++		fsync (fileno (file));
++		fclose (file);
++		if (n != 1 || rename (tmp, filename) != 0)
++		    return (FALSE);
++		sync ();
++		if (!last || last_size != size) { free (last); last = (uint8 *) malloc (size); last_size = size; }
++		if (last) memcpy (last, ::SRAM, size);
++		fprintf (stderr, "asp: save written (%d bytes) %s\n", size, filename);
++		return (TRUE);
++	    }
++	    return (FALSE);
++	}
++#endif
+ 	if ((file = fopen (filename, "wb")))
+ 	{
+ 	    fwrite ((char *) ::SRAM, size, 1, file);

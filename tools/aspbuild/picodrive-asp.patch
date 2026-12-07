@@ -2982,10 +2982,10 @@ index 00000000..639e4672
 +
 +#endif
 diff --git a/platform/common/emu.c b/platform/common/emu.c
-index 8e6ad540..561a32f3 100644
+index 8e6ad540..4d501a63 100644
 --- a/platform/common/emu.c
 +++ b/platform/common/emu.c
-@@ -1,1853 +1,1881 @@
+@@ -1,1853 +1,1925 @@
 -/*
 - * PicoDrive
 - * (C) notaz, 2007-2010
@@ -5871,6 +5871,27 @@ index 8e6ad540..561a32f3 100644
 +				if (sram_data[sram_size-1]) break;
 +
 +			if (sram_size) {
++#ifdef ASP_BUILD
++				/* Write beside, flush, rename over and sync, so a power-off
++				 * can neither truncate the save nor lose the rename. The
++				 * Mega-CD's partial .brm keeps the original path. */
++				if (truncate) {
++					char tmp[1024];
++					snprintf(tmp, sizeof(tmp), "%s.tmp", saveFname);
++					sramFile = fopen(tmp, "wb");
++					if (!sramFile) return -1;
++					ret = fwrite(sram_data, 1, sram_size, sramFile);
++					ret = (ret != sram_size) ? -1 : 0;
++					fflush(sramFile);
++					fsync(fileno(sramFile));
++					fclose(sramFile);
++					if (ret == 0 && rename(tmp, saveFname) == 0) {
++						sync();
++						fprintf(stderr, "asp: save written (%d bytes) %s\n", sram_size, saveFname);
++					}
++					return ret;
++				}
++#endif
 +				sramFile = fopen(saveFname, truncate ? "wb" : "r+b");
 +				if (!sramFile) sramFile = fopen(saveFname, "wb"); // retry
 +				if (!sramFile) return -1;
@@ -6563,6 +6584,29 @@ index 8e6ad540..561a32f3 100644
 +	{
 +		int skip = 0;
 +		int diff;
++#ifdef ASP_BUILD
++		/* Battery saves used to be written only on exit, and the stick is
++		 * often switched off mid-game. Once a second: a save the game has
++		 * stopped changing is written; one that never settles (a game using
++		 * its battery RAM as work memory), at most every 30 s. */
++		if ((currentConfig.EmuOpt & EOPT_EN_SRAM) && Pico.sv.data && Pico.sv.size) {
++			static unsigned asp_sv_frames, asp_sv_since, asp_sv_hash;
++			if (++asp_sv_frames >= 60) {
++				asp_sv_frames = 0;
++				asp_sv_since++;
++				if (Pico.sv.changed) {
++					unsigned h = 2166136261u, i;
++					for (i = 0; i < Pico.sv.size; i++) { h ^= Pico.sv.data[i]; h *= 16777619u; }
++					if (h == asp_sv_hash || asp_sv_since >= 30) {
++						emu_save_load_game(0, 1);
++						Pico.sv.changed = 0;
++						asp_sv_since = 0;
++					}
++					asp_sv_hash = h;
++				}
++			}
++		}
++#endif
 +
 +		pprof_start(main);
 +

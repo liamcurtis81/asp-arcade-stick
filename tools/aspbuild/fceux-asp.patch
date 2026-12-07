@@ -497,6 +497,206 @@ index 4713e15..2001146 100644
  
  if env['PLATFORM'] == 'win32':
    fceux = env.Program('fceux.exe', file_list)
+diff --git a/trunk/src/cart.cpp b/trunk/src/cart.cpp
+index baeaba6..192141c 100644
+--- a/trunk/src/cart.cpp
++++ b/trunk/src/cart.cpp
+@@ -36,6 +36,8 @@
+ #include <cstring>
+ #include <cstdlib>
+ #include <cstdio>
++#include <unistd.h>
++#include <cstdio>
+ #include <climits>
+ 
+ uint8 *Page[32], *VPage[8];
+@@ -529,6 +531,153 @@ void FCEU_GeniePower(void) {
+ }
+ 
+ 
++#ifdef ASP_BUILD
++/* ASP: upstream only wrote battery RAM when the game was closed, and left the
++ * file unclosed. The stick is often switched off mid-game, which lost every
++ * save made in that session. Now the save is also written a couple of
++ * seconds after the game changes it (asp_nes_periodic_save, called once a
++ * frame from the SDL driver), beside the old file, flushed, renamed over it
++ * and synced to the card. */
++static CartInfo *asp_cart;
++static uint8 *asp_shadow;
++static int asp_shadow_len;
++
++static int asp_save_len(CartInfo *c)
++{
++	int n = 0;
++	for (int x = 0; x < 4; x++)
++		if (c->SaveGame[x]) n += c->SaveGameLen[x];
++	return n;
++}
++
++static int asp_save_differs(CartInfo *c)
++{
++	int off = 0;
++	if (!asp_shadow || asp_shadow_len != asp_save_len(c)) return 1;
++	for (int x = 0; x < 4; x++)
++		if (c->SaveGame[x]) {
++			if (memcmp(asp_shadow + off, c->SaveGame[x], c->SaveGameLen[x])) return 1;
++			off += c->SaveGameLen[x];
++		}
++	return 0;
++}
++
++static void asp_save_remember(CartInfo *c)
++{
++	int n = asp_save_len(c), off = 0;
++	if (asp_shadow_len != n) { free(asp_shadow); asp_shadow = (uint8 *)malloc(n); asp_shadow_len = n; }
++	if (!asp_shadow) { asp_shadow_len = 0; return; }
++	for (int x = 0; x < 4; x++)
++		if (c->SaveGame[x]) { memcpy(asp_shadow + off, c->SaveGame[x], c->SaveGameLen[x]); off += c->SaveGameLen[x]; }
++}
++
++/* The write itself runs on a small thread of its own: sync() can take tens of
++ * milliseconds on the card, and some games keep changing their battery RAM
++ * (as work memory), which would otherwise stall a frame every few seconds. */
++#include <pthread.h>
++static pthread_mutex_t asp_w_mx = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t asp_w_cv = PTHREAD_COND_INITIALIZER;
++static uint8 *asp_w_buf;
++static int asp_w_len, asp_w_pending;
++static std::string asp_w_path;
++static int asp_w_started;
++
++static void asp_write_file(const std::string &path, const uint8 *buf, int len, const char *suffix)
++{
++	std::string tmp = path + suffix;
++	FILE *sp = fopen(tmp.c_str(), "wb");
++	if (!sp) { fprintf(stderr, "asp: cannot write %s\n", tmp.c_str()); return; }
++	int ok = fwrite(buf, 1, len, sp) == (size_t)len;
++	fflush(sp);
++	fsync(fileno(sp));
++	fclose(sp);
++	if (ok && rename(tmp.c_str(), path.c_str()) == 0) {
++		sync();
++		fprintf(stderr, "asp: save written (%d bytes) %s\n", len, path.c_str());
++	}
++}
++
++static void *asp_writer(void *)
++{
++	pthread_mutex_lock(&asp_w_mx);
++	for (;;) {
++		while (!asp_w_pending) pthread_cond_wait(&asp_w_cv, &asp_w_mx);
++		std::string path = asp_w_path;
++		int len = asp_w_len;
++		uint8 *buf = (uint8 *)malloc(len);
++		if (buf) memcpy(buf, asp_w_buf, len);
++		asp_w_pending = 0;
++		pthread_mutex_unlock(&asp_w_mx);
++		if (buf) { asp_write_file(path, buf, len, ".tmp"); free(buf); }
++		pthread_mutex_lock(&asp_w_mx);
++	}
++	return NULL;
++}
++
++static void asp_queue_save(CartInfo *c, int now)
++{
++	std::string soot = FCEU_MakeFName(FCEUMKF_SAV, 0, "sav");
++	asp_save_remember(c);
++	if (!asp_shadow) return;
++	if (now) {                       /* closing: write here and now */
++		pthread_mutex_lock(&asp_w_mx);
++		asp_w_pending = 0;
++		pthread_mutex_unlock(&asp_w_mx);
++		asp_write_file(soot, asp_shadow, asp_shadow_len, ".tmpc");
++		return;
++	}
++	pthread_mutex_lock(&asp_w_mx);
++	if (!asp_w_started) {
++		pthread_t t;
++		pthread_attr_t a;
++		pthread_attr_init(&a);
++		pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
++		asp_w_started = pthread_create(&t, &a, asp_writer, NULL) == 0;
++	}
++	if (asp_w_len != asp_shadow_len) { free(asp_w_buf); asp_w_buf = (uint8 *)malloc(asp_shadow_len); asp_w_len = asp_shadow_len; }
++	if (asp_w_buf) memcpy(asp_w_buf, asp_shadow, asp_shadow_len);
++	asp_w_path = soot;
++	asp_w_pending = asp_w_buf != NULL;
++	pthread_cond_signal(&asp_w_cv);
++	pthread_mutex_unlock(&asp_w_mx);
++	if (!asp_w_started) asp_write_file(soot, asp_shadow, asp_shadow_len, ".tmpc");
++}
++
++/* Called when the game is closed. */
++void FCEU_SaveGameSave(CartInfo *LocalHWInfo) {
++	if (LocalHWInfo->battery && LocalHWInfo->SaveGame[0] && asp_save_differs(LocalHWInfo))
++		asp_queue_save(LocalHWInfo, 1);
++	if (LocalHWInfo == asp_cart) asp_cart = NULL;
++}
++
++static unsigned asp_save_hash(CartInfo *c)
++{
++	unsigned h = 2166136261u;
++	for (int x = 0; x < 4; x++)
++		if (c->SaveGame[x])
++			for (int i = 0; i < c->SaveGameLen[x]; i++) { h ^= c->SaveGame[x][i]; h *= 16777619u; }
++	return h;
++}
++
++void asp_nes_periodic_save(void)
++{
++	static int frames, since;
++	static unsigned last_hash;
++	unsigned h;
++	if (!asp_cart || !asp_cart->battery || !asp_cart->SaveGame[0]) return;
++	if (++frames < 60) return;          /* look once a second */
++	frames = 0;
++	since++;
++	if (!asp_save_differs(asp_cart)) return;
++	/* Write once the game has left it alone for a second (a real save), or
++	 * at most every 30 s for a game that keeps changing it as work memory. */
++	h = asp_save_hash(asp_cart);
++	if (h != last_hash && since < 30) { last_hash = h; return; }
++	last_hash = h;
++	since = 0;
++	asp_queue_save(asp_cart, 0);
++}
++#else
+ void FCEU_SaveGameSave(CartInfo *LocalHWInfo) {
+ 	if (LocalHWInfo->battery && LocalHWInfo->SaveGame[0]) {
+ 		FILE *sp;
+@@ -546,10 +695,15 @@ void FCEU_SaveGameSave(CartInfo *LocalHWInfo) {
+ 	}
+ }
+ 
++#endif
++
+ // hack, movie.cpp has to communicate with this function somehow
+ int disableBatteryLoading = 0;
+ 
+ void FCEU_LoadGameSave(CartInfo *LocalHWInfo) {
++#ifdef ASP_BUILD
++	asp_cart = LocalHWInfo;
++#endif
+ 	if (LocalHWInfo->battery && LocalHWInfo->SaveGame[0] && !disableBatteryLoading) {
+ 		FILE *sp;
+ 
+@@ -559,8 +713,16 @@ void FCEU_LoadGameSave(CartInfo *LocalHWInfo) {
+ 			for (int x = 0; x < 4; x++)
+ 				if (LocalHWInfo->SaveGame[x])
+ 					fread(LocalHWInfo->SaveGame[x], 1, LocalHWInfo->SaveGameLen[x], sp);
++#ifdef ASP_BUILD
++			fclose(sp);
++#endif
+ 		}
+ 	}
++#ifdef ASP_BUILD
++	/* What is on the card now: the periodic check writes only real changes. */
++	if (LocalHWInfo->battery && LocalHWInfo->SaveGame[0])
++		asp_save_remember(LocalHWInfo);
++#endif
+ }
+ 
+ //clears all save memory. call this if you want to pretend the saveram has been reset (it doesnt touch what is on disk though)
 diff --git a/trunk/src/cheat.cpp b/trunk/src/cheat.cpp
 index f61668a..cf542f9 100644
 --- a/trunk/src/cheat.cpp
@@ -5696,7 +5896,7 @@ index bd3d499..8edf860 100644
  void FCEUD_UpdateInput(void);
  
 diff --git a/trunk/src/drivers/sdl/sdl-video.cpp b/trunk/src/drivers/sdl/sdl-video.cpp
-index 016c253..2a8e41f 100644
+index 016c253..3aadda8 100644
 --- a/trunk/src/drivers/sdl/sdl-video.cpp
 +++ b/trunk/src/drivers/sdl/sdl-video.cpp
 @@ -158,6 +158,97 @@ int InitVideo(FCEUGI *gi)
@@ -5823,7 +6023,7 @@ index 016c253..2a8e41f 100644
  		if(!s_screen) {
  			FCEUD_PrintError(SDL_GetError());
  			return -1;
-@@ -622,6 +721,236 @@ void UnlockConsole(){}
+@@ -622,6 +721,243 @@ void UnlockConsole(){}
  /**
   * Pushes the given buffer of bits to the screen.
   */
@@ -5876,6 +6076,9 @@ index 016c253..2a8e41f 100644
 +static int asp_inset_x = 0, asp_inset_y = 0;
 +static int asp_keep_aspect = 1;
 +static int asp_calibrate;
++/* vsync in asp_screen.cfg: 1 = wait for the display's vertical blank before
++ * drawing, so the picture is not replaced halfway down the panel. */
++static int asp_vsync;
 +/* Which reading of the display's contradictory geometry to trust;
 + * see asp_fbout.h. 0 picks automatically. */
 +static int asp_fb_mode;
@@ -6025,6 +6228,9 @@ index 016c253..2a8e41f 100644
 +			asp_keep_aspect = (strncmp(word, "fill", 4) != 0);
 +		else if (sscanf(line, "crt = %d", &v) == 1 || sscanf(line, "crt=%d", &v) == 1)
 +			asp_fb_crt = v;
++		else if (sscanf(line, "vsync = %d", &v) == 1 ||
++		         sscanf(line, "vsync=%d", &v) == 1)
++			asp_vsync = v;
 +		else if (sscanf(line, "calibrate = %d", &v) == 1 ||
 +		         sscanf(line, "calibrate=%d", &v) == 1)
 +			asp_calibrate = v;
@@ -6048,6 +6254,7 @@ index 016c253..2a8e41f 100644
 +		asp_keep_aspect ? "keep" : "fill", asp_calibrate);
 +	fprintf(stderr, "asp: fb_mode=%d panel_aspect=%d:%d\n",
 +		asp_fb_mode, asp_panel_w, asp_panel_h);
++	fprintf(stderr, "asp: vsync=%d\n", asp_vsync);
 +}
 +
 +/* The old in-surface blit lived here. Removed rather than left
@@ -6060,7 +6267,7 @@ index 016c253..2a8e41f 100644
  void
  BlitScreen(uint8 *XBuf)
  {
-@@ -650,6 +979,26 @@ BlitScreen(uint8 *XBuf)
+@@ -650,6 +986,30 @@ BlitScreen(uint8 *XBuf)
  	// XXX soules - not entirely sure why this is being done yet
  	XBuf += s_srendline * 256;
  
@@ -6078,6 +6285,10 @@ index 016c253..2a8e41f 100644
 +
 +		asp_build_palette565(s_psdl);
 +		asp_target_rect_fb(&ox, &oy, &dw, &dh);
++		/* Start as the display begins a new frame: no rolling line where
++		 * the picture changes halfway down the panel. */
++		if (asp_vsync)
++			asp_fb_wait_vsync();
 +		asp_fb_present_indexed(XBuf, asp_pal565, NWIDTH, s_tlines, 256,
 +			ox, oy, dw, dh);
 +		return;
@@ -6088,10 +6299,23 @@ index 016c253..2a8e41f 100644
  		TmpScreen = s_BlitBuf;
  	} else {
 diff --git a/trunk/src/drivers/sdl/sdl.cpp b/trunk/src/drivers/sdl/sdl.cpp
-index 8994556..718d16e 100644
+index 8994556..02bf9c0 100644
 --- a/trunk/src/drivers/sdl/sdl.cpp
 +++ b/trunk/src/drivers/sdl/sdl.cpp
-@@ -314,6 +314,12 @@ DriverInitialize(FCEUGI *gi)
+@@ -291,6 +291,12 @@ static void DoFun(int frameskip, int periodic_saves)
+ 	}
+ 	FCEUI_Emulate(&gfx, &sound, &ssize, fskipc);
+ 	FCEUD_Update(gfx, sound, ssize);
++#ifdef ASP_BUILD
++	{
++		extern void asp_nes_periodic_save(void);
++		asp_nes_periodic_save();
++	}
++#endif
+ 
+ 	if(opause!=FCEUI_EmulationPaused()) {
+ 		opause=FCEUI_EmulationPaused();
+@@ -314,6 +320,12 @@ DriverInitialize(FCEUGI *gi)
  	if(InitJoysticks())
  		inited|=2;
  
@@ -6104,7 +6328,7 @@ index 8994556..718d16e 100644
  	int fourscore=0;
  	g_config->getOption("SDL.FourScore", &fourscore);
  	eoptions &= ~EO_FOURSCORE;
-@@ -529,8 +535,57 @@ void FCEUD_TraceInstruction() {
+@@ -529,8 +541,67 @@ void FCEUD_TraceInstruction() {
  /**
   * The main loop for the SDL.
   */
@@ -6155,6 +6379,16 @@ index 8994556..718d16e 100644
 +		if (argc > 2 && argv[argc - 1][0] == '/'
 +		    && strstr(argv[argc - 1], "/save") != NULL) {
 +			fprintf(stderr, "asp: dropping trailing save-dir argument\n");
++			/* FCEUX keeps its saves under $HOME/.fceux, and $HOME is not
++			 * set to anything lasting on this device. Point it at the
++			 * firmware's save directory, as the other emulators use. */
++			{
++				static char home[600];
++				snprintf(home, sizeof(home), "%s/nes", argv[argc - 1]);
++				mkdir(home, 0777);
++				setenv("HOME", home, 1);
++				fprintf(stderr, "asp: saves under %s/.fceux\n", home);
++			}
 +			argc--;
 +		}
 +	}
@@ -6162,7 +6396,7 @@ index 8994556..718d16e 100644
    // this is a hackish check for the --help arguemnts
    // these are normally processed by the config parser, but SDL_Init
    // must be run before the config parser: so if even SDL_Init fails,
-@@ -866,6 +921,12 @@ int main(int argc, char *argv[])
+@@ -866,6 +937,12 @@ int main(int argc, char *argv[])
    if(romIndex >= 0)
  	{
  		// load the specified game

@@ -2905,10 +2905,10 @@ index 0000000..d57bf2f
 +#endif
 diff --git a/asp/asp_psx.c b/asp/asp_psx.c
 new file mode 100644
-index 0000000..9127572
+index 0000000..2a9dbb8
 --- /dev/null
 +++ b/asp/asp_psx.c
-@@ -0,0 +1,992 @@
+@@ -0,0 +1,1000 @@
 +/* asp_psx.c - standalone frontend that runs the PCSX ReARMed libretro core
 + * on the Neo Geo Arcade Stick Pro. Built from asp_gba.c (the gpSP frontend):
 + * same launch contract, screen code, sound ring and exit combinations.
@@ -3206,6 +3206,10 @@ index 0000000..9127572
 +		return;
 +	t0 = now_ms();
 +	asp_target_rect_fb(&ox, &oy, &dw, &dh);
++	/* Start drawing as the display begins a new frame, so the picture is not
++	 * swapped halfway down the panel (a rolling line on scrolling scenes).
++	 * This runs on the picture thread, so the wait never holds up emulation. */
++	asp_fb_wait_vsync();
 +	asp_fb_present(pbuf[i], pb_w[i], pb_h[i], pb_pitch[i], ox, oy, dw, dh);
 +	t_present_ms += now_ms() - t0;
 +	frames_shown++;
@@ -3720,6 +3724,10 @@ index 0000000..9127572
 +		fsync(fileno(f));
 +		fclose(f);
 +		rename(tmp, sav_path);
++		/* The rename is a directory change the kernel can hold back for
++		 * ~30 s; the stick is often switched off sooner than that after a
++		 * save, which brought the old save back on the next boot. */
++		sync();
 +		if (sav_shadow) memcpy(sav_shadow, mem, sav_size);
 +		fprintf(stderr, "asp: save written (%u bytes)\n", (unsigned)sav_size);
 +	} else

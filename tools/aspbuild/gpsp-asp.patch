@@ -2296,10 +2296,10 @@ index 0000000..547586c
 +#endif
 diff --git a/asp/asp_gba.c b/asp/asp_gba.c
 new file mode 100644
-index 0000000..9ef3f6d
+index 0000000..7cde459
 --- /dev/null
 +++ b/asp/asp_gba.c
-@@ -0,0 +1,695 @@
+@@ -0,0 +1,706 @@
 +/* asp_gba.c - standalone frontend that runs the gpSP libretro core on the
 + * Neo Geo Arcade Stick Pro.
 + *
@@ -2350,6 +2350,9 @@ index 0000000..9ef3f6d
 +static int asp_fb_mode;
 +static int asp_panel_w = 16, asp_panel_h = 9;
 +static void asp_read_screen_cfg(void);
++/* vsync in asp_screen.cfg: 1 = wait for the display's vertical blank before
++ * drawing, so the picture is not replaced halfway down the panel. */
++static int asp_vsync;
 +#include "asp_fbout.h"
 +#include "asp_crt.h"
 +static void asp_read_screen_cfg_file(void);
@@ -2383,6 +2386,8 @@ index 0000000..9ef3f6d
 +			asp_keep_aspect = (strncmp(word, "fill", 4) != 0);
 +		else if (sscanf(line, "crt = %d", &v) == 1 || sscanf(line, "crt=%d", &v) == 1)
 +			asp_fb_crt = v;
++		else if (sscanf(line, "vsync = %d", &v) == 1 || sscanf(line, "vsync=%d", &v) == 1)
++			asp_vsync = v;
 +		else if (sscanf(line, "calibrate = %d", &v) == 1 || sscanf(line, "calibrate=%d", &v) == 1)
 +			asp_calibrate = v;
 +		else if (sscanf(line, "fb_mode = %d", &v) == 1 || sscanf(line, "fb_mode=%d", &v) == 1)
@@ -2400,6 +2405,7 @@ index 0000000..9ef3f6d
 +	fprintf(stderr, "asp: %s -> inset_x=%d inset_y=%d aspect=%s calibrate=%d\n",
 +		path, asp_inset_x, asp_inset_y, asp_keep_aspect ? "keep" : "fill", asp_calibrate);
 +	fprintf(stderr, "asp: fb_mode=%d panel_aspect=%d:%d\n", asp_fb_mode, asp_panel_w, asp_panel_h);
++	fprintf(stderr, "asp: vsync=%d\n", asp_vsync);
 +}
 +
 +/* ---- logging ----------------------------------------------------------- */
@@ -2538,6 +2544,8 @@ index 0000000..9ef3f6d
 +	if (frame_data == NULL || !asp_fb_first_frame_setup())
 +		return;
 +	asp_target_rect_fb(&ox, &oy, &dw, &dh);
++	if (asp_vsync)
++		asp_fb_wait_vsync();
 +	asp_fb_present((const unsigned short *)frame_data, frame_w, frame_h,
 +		(int)(frame_pitch / 2), ox, oy, dw, dh);
 +	frames_shown++;
@@ -2852,6 +2860,9 @@ index 0000000..9ef3f6d
 +		fsync(fileno(f));
 +		fclose(f);
 +		rename(tmp, sav_path);
++		/* Push the rename to the card now: held back, it was lost whenever
++		 * the stick was switched off soon after a save. */
++		sync();
 +		if (sav_shadow) memcpy(sav_shadow, mem, sav_size);
 +		fprintf(stderr, "asp: save written (%u bytes)\n", (unsigned)sav_size);
 +	} else
