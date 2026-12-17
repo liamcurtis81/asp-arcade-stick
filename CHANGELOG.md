@@ -27,6 +27,9 @@ which builds make it up.
   the callback copies from, with a +/-0.5% rate trim on the fill. The display
   driver accepts FBIO_WAITFORVSYNC but returns at once (0.0 ms measured), so
   `vsync` did nothing; `page_flip=1` draws to the hidden page and pans.
+  Tried on the stick 17 Dec (Aladdin): page flipping made the picture
+  flicker, so the card runs `page_flip=0`; the pan is evidently not taken up
+  cleanly at the frame boundary.
 
 - Saves round (7 Dec): every console emulator now writes battery saves beside
   the old file, flushes, renames and syncs, so a power-off can neither cut a
