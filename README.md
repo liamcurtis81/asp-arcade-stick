@@ -192,6 +192,7 @@ side        Select   Start    Options        Turbo
 | Scan lines off / soft / strong | hold **Select + Up** for a second | hold **Select + Up** (M30: **−** + Up) |
 | Cheats | hold **Select + Down** for a second | hold **Select + Down** (M30: **−** + Down) |
 | Next PlayStation disc | hold **Select + lower grey** for a second | hold **Select + R** (M30: **−** + C) |
+| This controls list | hold **Select** on its own for a second | hold **Select** (M30: **−**) on its own for a second |
 
 Inside the manual viewer:
 

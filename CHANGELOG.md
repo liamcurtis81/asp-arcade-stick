@@ -7,6 +7,14 @@ which builds make it up.
 
 ## 2.3 (in progress) - 22 Nov 2026
 
+- Controls list (17 Dec): hold Select on its own for a second in any console
+  emulator for a card of every in-game combination, plus the manual viewer
+  and cheats keys, worded for the stick or the pad by what is plugged in.
+  Pressing anything else while Select is down cancels it, so the existing
+  Select combinations are unaffected. Start closes it. Shared header
+  `asp_help.h`. Builds: `sfc_emu_p15`, `fc_emu_p11`, `md_emu_p12`,
+  `gba_emu_p8`, `psx_emu_p20`, run through the Recently Played wrappers.
+
 - Recently Played page (17 Dec): first in the system list, using the slot
   Saturn freed. See `tools/recent/README.md`. First trial: only the NES entry
   runs through the wrapper. Page art: genre style, amber field, pixel title
