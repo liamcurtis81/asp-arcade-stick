@@ -192,7 +192,15 @@ side        Select   Start    Options        Turbo
 | Scan lines off / soft / strong | hold **Select + Up** for a second | hold **Select + Up** (M30: **−** + Up) |
 | Cheats | hold **Select + Down** for a second | hold **Select + Down** (M30: **−** + Down) |
 | Next PlayStation disc | hold **Select + lower grey** for a second | hold **Select + R** (M30: **−** + C) |
+| Start the game over | hold **Select + Left** for a second | hold **Select + Left** |
+| Favourite on / off | hold **Select + Right** for a second | hold **Select + Right** |
 | This controls list | hold **Select** on its own for a second | hold **Select** (M30: **−**) on its own for a second |
+
+Quitting a console game saves its exact state ("Saving your place"), and the
+next launch of that game carries on from there. Each saved place is used once,
+so switching off without quitting falls back to the battery save rather than
+an older place. `suspend=0` in a console's `asp_screen.cfg` turns this off.
+States live in `hack/bin/<console>/suspend/`.
 
 Inside the manual viewer:
 

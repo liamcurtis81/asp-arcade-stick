@@ -7,6 +7,20 @@ which builds make it up.
 
 ## 2.3 (in progress) - 22 Nov 2026
 
+- Suspend and resume, start over, Favourites (17 Dec), all console emulators
+  (`asp_extras.h`). Quitting saves the machine state to
+  `hack/bin/<console>/suspend/<rom>.sus` (written beside, synced, renamed) and
+  the next launch restores it. The file is moved to `.sus.used` before loading,
+  so a state is resumed once: a power-off without quitting can never roll the
+  battery save back to an older state. PlayStation states carry the disc
+  number. Hold Select + Left resets the console; hold Select + Right toggles
+  the game in Favourites, a new second launcher page. SNES: the sound
+  callback is paused before the state is taken; without that, exits crashed
+  in about 1 run in 5 under qemu after the save was written.
+  Builds: `sfc_emu_p16`, `fc_emu_p12`, `md_emu_p13`, `gba_emu_p9`,
+  `psx_emu_p21`. Verified under qemu for every console: a resumed run's state
+  matches the suspended game, not a fresh boot.
+
 - Controls list (17 Dec): hold Select on its own for a second in any console
   emulator for a card of every in-game combination, plus the manual viewer
   and cheats keys, worded for the stick or the pad by what is plugged in.

@@ -647,6 +647,279 @@ index 0000000..b89c900
 +		since = 0;
 +}
 +#endif
+diff --git a/dingux-sdl/asp_extras.h b/dingux-sdl/asp_extras.h
+new file mode 100644
+index 0000000..a05b298
+--- /dev/null
++++ b/dingux-sdl/asp_extras.h
+@@ -0,0 +1,267 @@
++/* asp_extras.h - suspend and resume, start over, favourites.
++ *
++ * Shared by the console emulators. Include after asp_help.h: the notices
++ * borrow the controls list's drawing (cht_text, man_grab_background).
++ *
++ * Suspend: quitting writes the whole machine state to
++ *   <emulator dir>/suspend/<rom name>.sus
++ * and the next launch of that game restores it. The file is renamed to
++ * .sus.used before it is loaded, so a state is only ever resumed once: if the
++ * stick is switched off without quitting, the next launch starts from the
++ * battery save instead of rolling back to an older suspend (which would also
++ * roll the battery save back, since a state carries it). suspend=0 in
++ * asp_screen.cfg turns it off.
++ *
++ * Hold Select + Left for a second: start the game over (the console is
++ * reset; the suspend is written again on quit as usual).
++ * Hold Select + Right for a second: add the game to Favourites, or take it
++ * off. The game id comes from the launcher's log (its last "argv:" line);
++ * the list is hack/bin/recent/favourites.txt and recent.sh builds the page.
++ */
++#ifndef ASP_EXTRAS_H
++#define ASP_EXTRAS_H
++#include <stdio.h>
++#include <string.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <sys/stat.h>
++
++static char asp_x_dir[512];          /* the emulator's own directory */
++static char asp_sus_file[700], asp_sus_tmp[710], asp_sus_used[710];
++static int asp_sus_on = -1;
++
++static const char *asp_x_exedir(void)
++{
++	int n;
++	if (asp_x_dir[0]) return asp_x_dir;
++	n = readlink("/proc/self/exe", asp_x_dir, sizeof(asp_x_dir) - 1);
++	if (n <= 0) { strcpy(asp_x_dir, "."); return asp_x_dir; }
++	asp_x_dir[n] = 0;
++	while (n > 0 && asp_x_dir[n - 1] != '/') n--;
++	asp_x_dir[n ? n - 1 : 0] = 0;
++	return asp_x_dir;
++}
++
++/* The card's ASPh folder: three levels up from hack/bin/<console>. */
++static const char *asp_x_root(void)
++{
++	static char root[512];
++	int i, n;
++	if (root[0]) return root;
++	strncpy(root, asp_x_exedir(), sizeof(root) - 1);
++	for (i = 0; i < 3; i++) {
++		n = (int)strlen(root);
++		while (n > 0 && root[n - 1] != '/') n--;
++		root[n ? n - 1 : 0] = 0;
++	}
++	if (getenv("ASP_ROOT")) strncpy(root, getenv("ASP_ROOT"), sizeof(root) - 1);
++	return root;
++}
++
++static int asp_sus_enabled(void)
++{
++	char path[600], line[200];
++	FILE *f;
++	int v;
++	if (asp_sus_on >= 0) return asp_sus_on;
++	asp_sus_on = 1;
++	snprintf(path, sizeof(path), "%s/asp_screen.cfg", asp_x_exedir());
++	if ((f = fopen(path, "r")) != NULL) {
++		while (fgets(line, sizeof(line), f))
++			if (sscanf(line, "suspend = %d", &v) == 1 || sscanf(line, "suspend=%d", &v) == 1)
++				asp_sus_on = v != 0;
++		fclose(f);
++	}
++	fprintf(stderr, "asp: suspend=%d\n", asp_sus_on);
++	return asp_sus_on;
++}
++
++/* Call once the ROM path is known. */
++static void asp_sus_setup(const char *rom)
++{
++	char dir[600], base[300];
++	const char *b = strrchr(rom, '/');
++	char *dot;
++	strncpy(base, b ? b + 1 : rom, sizeof(base) - 1);
++	base[sizeof(base) - 1] = 0;
++	if ((dot = strrchr(base, '.')) != NULL && dot != base) *dot = 0;
++	snprintf(dir, sizeof(dir), "%s/suspend", asp_x_exedir());
++	mkdir(dir, 0777);
++	snprintf(asp_sus_file, sizeof(asp_sus_file), "%s/%s.sus", dir, base);
++	snprintf(asp_sus_tmp, sizeof(asp_sus_tmp), "%s.tmp", asp_sus_file);
++	snprintf(asp_sus_used, sizeof(asp_sus_used), "%s.used", asp_sus_file);
++}
++
++/* The state to resume, or NULL. Moves it aside first (see the top). */
++static const char *asp_sus_take(void)
++{
++	struct stat st;
++	if (!asp_sus_enabled() || !asp_sus_file[0]) return NULL;
++	if (getenv("ASP_NO_RESUME")) return NULL;
++	if (stat(asp_sus_file, &st) != 0 || st.st_size == 0) return NULL;
++	if (rename(asp_sus_file, asp_sus_used) != 0) return NULL;
++	sync();
++	fprintf(stderr, "asp: resuming from %s\n", asp_sus_file);
++	return asp_sus_used;
++}
++
++/* After the emulator has written asp_sus_tmp: make it the suspend state. */
++static int asp_sus_commit(void)
++{
++	struct stat st;
++	int fd;
++	if (stat(asp_sus_tmp, &st) != 0 || st.st_size == 0) {
++		fprintf(stderr, "asp: suspend not written\n");
++		unlink(asp_sus_tmp);
++		return 0;
++	}
++	if ((fd = open(asp_sus_tmp, O_RDONLY)) >= 0) { fsync(fd); close(fd); }
++	if (rename(asp_sus_tmp, asp_sus_file) != 0) return 0;
++	sync();
++	fprintf(stderr, "asp: suspended to %s (%ld bytes)\n", asp_sus_file, (long)st.st_size);
++	return 1;
++}
++
++/* Hold Select + a direction for a second. which: 0 = Left, 1 = Right.
++ * Returns 1 once per hold. */
++static int asp_x_dir_down(SDL_Joystick *j, int which)
++{
++	Uint8 *ks = SDL_GetKeyState(NULL);
++	if (ks && ks[which ? SDLK_RIGHT : SDLK_LEFT]) return 1;
++	return j && SDL_JoystickNumHats(j) > 0 &&
++		(SDL_JoystickGetHat(j, 0) & (which ? SDL_HAT_RIGHT : SDL_HAT_LEFT));
++}
++
++static int asp_x_hold(int which, int sel, SDL_Joystick *j)
++{
++	static Uint32 since[2];
++	if (sel && asp_x_dir_down(j, which)) {
++		if (since[which] == 0) since[which] = SDL_GetTicks() | 2;
++		else if (since[which] != 1 && SDL_GetTicks() - since[which] > 1000) {
++			since[which] = 1;
++			return 1;
++		}
++	} else
++		since[which] = 0;
++	return 0;
++}
++
++/* A short message in a box in the middle of the picture. ms > 0: the game
++ * is paused that long, then the picture comes back. ms == 0: drawn and left
++ * (for "Saving" on the way out). */
++static void asp_notice(const char *msg, int ms)
++{
++	int ox = asp_inset_x, oy = asp_inset_y;
++	int aw = asp_fb_w - 2 * asp_inset_x, ah = asp_fb_h - 2 * asp_inset_y;
++	int tw, bw, bh, bx, by;
++	double kx;
++	if (!asp_fb_first_frame_setup()) return;
++#ifdef ASP_MAN_PRESENTER
++	{	/* let a picture still being drawn on the other thread finish */
++		int idle, guard = 0;
++		do {
++			pthread_mutex_lock(&pb_mx);
++			idle = pb_busy < 0 && pb_ready < 0;
++			pthread_mutex_unlock(&pb_mx);
++			if (!idle) SDL_Delay(2);
++		} while (!idle && guard++ < 250);
++	}
++#endif
++	if (aw <= 0 || ah <= 0) { ox = oy = 0; aw = asp_fb_w; ah = asp_fb_h; }
++	kx = man_kx();
++	if (ms > 0 && audio_ok) SDL_PauseAudio(1);
++	man_grab_background(ox, oy, aw, ah);
++	if (man_view == NULL) man_view = (uint16_t *)malloc((size_t)aw * ah * 2);
++	if (man_view == NULL) return;
++	if (man_bg) memcpy(man_view, man_bg, (size_t)aw * ah * 2);
++	else memset(man_view, 0, (size_t)aw * ah * 2);
++	tw = cht_textw(msg, kx);
++	bw = tw + 80; bh = ASP_FONT_H_PX + 44;
++	if (bw > aw) bw = aw;
++	bx = (aw - bw) / 2; by = (ah - bh) / 2;
++	cht_fill(man_view, aw, ah, bx, by, bw, bh, 0x4A69);
++	cht_fill(man_view, aw, ah, bx + 2, by + 2, bw - 4, bh - 4, 0x10A3);
++	cht_text(man_view, aw, ah, bx + 40, by + 22, msg, 0xFFC43C, kx, bw - 80);
++	asp_fb_present(man_view, aw, ah, aw, ox, oy, aw, ah);
++	if (ms <= 0) return;
++	SDL_Delay(ms);
++	free(man_bg); man_bg = NULL;
++	asp_fb_clear();
++	asp_reset_target_cache();
++	if (audio_ok) SDL_PauseAudio(0);
++}
++
++/* The launcher's id for the running game: its last "argv:" log line. */
++static int asp_x_game_id(char *id, int n)
++{
++	char path[600], line[400];
++	FILE *f;
++	id[0] = 0;
++	snprintf(path, sizeof(path), "%s/log.asp.txt", asp_x_root());
++	if ((f = fopen(path, "r")) == NULL) return 0;
++	while (fgets(line, sizeof(line), f)) {
++		char *p = line, *e;
++		if (strncmp(p, "argv: ", 6) != 0) continue;
++		p += 6;
++		for (e = p; *e && *e != '\r' && *e != '\n' && *e != ' '; e++) ;
++		*e = 0;
++		if (*p) { strncpy(id, p, n - 1); id[n - 1] = 0; }
++	}
++	fclose(f);
++	return id[0] != 0;
++}
++
++/* Returns 1 added, 0 removed, -1 could not tell which game this is. */
++static int asp_fav_toggle(void)
++{
++	char id[200], path[600], tmp[620], line[300];
++	char *keep[512];
++	int n = 0, i, found = 0, fd;
++	FILE *f;
++	if (!asp_x_game_id(id, sizeof(id))) return -1;
++	snprintf(path, sizeof(path), "%s/hack/bin/recent/favourites.txt", asp_x_root());
++	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
++	if ((f = fopen(path, "r")) != NULL) {
++		while (n < 512 && fgets(line, sizeof(line), f)) {
++			char *e = line + strcspn(line, "\r\n ");
++			*e = 0;
++			if (!line[0]) continue;
++			if (strcmp(line, id) == 0) { found = 1; continue; }
++			keep[n++] = strdup(line);
++		}
++		fclose(f);
++	}
++	if ((f = fopen(tmp, "w")) == NULL) return -1;
++	for (i = 0; i < n; i++) { fprintf(f, "%s\n", keep[i]); free(keep[i]); }
++	if (!found) fprintf(f, "%s\n", id);
++	fflush(f);
++	fd = fileno(f);
++	fsync(fd);
++	fclose(f);
++	rename(tmp, path);
++	sync();
++	fprintf(stderr, "asp: %s %s favourites\n", id, found ? "removed from" : "added to");
++	return !found;
++}
++
++/* Once a frame, beside asp_help_poll. Returns 1 if the game should be reset
++ * (the caller knows how), 2 to quit (tests only, ASP_QUIT_AT). */
++static int asp_extras_poll(int sel, SDL_Joystick *j)
++{
++	static long quit_at = -2, frames;
++	if (quit_at == -2) quit_at = getenv("ASP_QUIT_AT") ? atol(getenv("ASP_QUIT_AT")) : -1;
++	if (quit_at >= 0 && ++frames == quit_at) return 2;   /* tests: quit as if Options */
++	if (asp_x_hold(1, sel, j)) {
++		int r = asp_fav_toggle();
++		asp_notice(r < 0 ? "Could not tell which game this is" :
++			r ? "Added to Favourites" : "Removed from Favourites", 1200);
++	}
++	if (asp_x_hold(0, sel, j)) {
++		asp_notice("Starting over", 700);
++		return 1;
++	}
++	return 0;
++}
++
++#endif
 diff --git a/dingux-sdl/asp_fbout.h b/dingux-sdl/asp_fbout.h
 new file mode 100644
 index 0000000..bba0ea2
@@ -2461,10 +2734,10 @@ index 0000000..97b760c
 +#endif /* ASP_GEOM_H */
 diff --git a/dingux-sdl/asp_help.h b/dingux-sdl/asp_help.h
 new file mode 100644
-index 0000000..ea5d226
+index 0000000..a0e3a0b
 --- /dev/null
 +++ b/dingux-sdl/asp_help.h
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,195 @@
 +/* asp_help.h - the controls list: hold Select on its own for a second.
 + *
 + * Shared by the console emulators, like asp_cheats.h (include it after that
@@ -2490,10 +2763,13 @@ index 0000000..ea5d226
 +	int n = 0;
 +#define ROW(a, b) do { r[n].what = (a); r[n].how = (b); n++; } while (0)
 +	if (!pad_mode) {
-+		ROW("Back to the menu", "Options");
++		if (help_is("md")) ROW("Back to the menu", "Options for PicoDrive's menu, then Exit");
++		else ROW("Back to the menu", "Options");
 +		ROW("Manual or move list", "Hold Select + upper grey");
 +		ROW("Cheats", "Hold Select + Down");
 +		ROW("Scan lines off / soft / strong", "Hold Select + Up");
++		ROW("Start the game over", "Hold Select + Left");
++		ROW("Favourite on / off", "Hold Select + Right");
 +		if (help_is("psx")) ROW("Next disc", "Hold Select + lower grey");
 +		ROW("This list", "Hold Select");
 +		ROW("In the manual", NULL);
@@ -2511,6 +2787,8 @@ index 0000000..ea5d226
 +		ROW("Manual or move list", "Hold Select + L     M30: - + Z");
 +		ROW("Cheats", "Hold Select + Down");
 +		ROW("Scan lines off / soft / strong", "Hold Select + Up");
++		ROW("Start the game over", "Hold Select + Left");
++		ROW("Favourite on / off", "Hold Select + Right");
 +		if (help_is("psx")) ROW("Next disc", "Hold Select + R     M30: - + C");
 +		ROW("This list", "Hold Select     M30: hold -");
 +		ROW("In the manual", NULL);
@@ -2529,12 +2807,12 @@ index 0000000..ea5d226
 +
 +static void help_draw(void)
 +{
-+	struct asp_help_row r[24];
++	struct asp_help_row r[32];
 +	int n = help_rows(r), i, y;
 +	int ox = asp_inset_x, oy = asp_inset_y;
 +	int aw = asp_fb_w - 2 * asp_inset_x, ah = asp_fb_h - 2 * asp_inset_y;
 +	double kx = man_kx();
-+	int margin, col2, row_h = ASP_FONT_H_PX + 6;
++	int margin, col2, row_h = ASP_FONT_H_PX + 2;
 +
 +	if (aw <= 0 || ah <= 0) { ox = oy = 0; aw = asp_fb_w; ah = asp_fb_h; }
 +	margin = (int)(aw * 0.08);
@@ -2559,7 +2837,7 @@ index 0000000..ea5d226
 +		y += row_h;
 +	}
 +	{
-+		const char *hint = "Start to close";
++		const char *hint = "Quitting saves your place.     Start to close";
 +		int hw = cht_textw(hint, kx);
 +		cht_text(man_view, aw, ah, (aw - hw) / 2, ah - ASP_FONT_H_PX - 18, hint, 0x9AA0B4, kx, aw);
 +	}
@@ -3546,7 +3824,7 @@ index de13404..de182ea 100644
 +#endif 
 \ No newline at end of file
 diff --git a/dingux-sdl/sdlmain.cpp b/dingux-sdl/sdlmain.cpp
-index 70280c8..e4b5e92 100644
+index 70280c8..4e28c0e 100644
 --- a/dingux-sdl/sdlmain.cpp
 +++ b/dingux-sdl/sdlmain.cpp
 @@ -65,6 +65,9 @@
@@ -3559,7 +3837,7 @@ index 70280c8..e4b5e92 100644
  #include "memmap.h"
  #include "debug.h"
  #include "cpuexec.h"
-@@ -85,6 +88,19 @@ static void sync() { }
+@@ -85,6 +88,21 @@ static void sync() { }
  #else
  	uint8 *keyssnes;
  #endif
@@ -3575,11 +3853,13 @@ index 70280c8..e4b5e92 100644
 +extern int asp_sample_cache;
 +extern int asp_sound_buffer;
 +static void asp_manual_setup(const char *rom);
++static void asp_resume(const char *rom);
++static void asp_suspend_save(void);
 +#endif
  
  #ifdef NETPLAY_SUPPORT
  	static uint32	joypads[8];
-@@ -246,11 +262,81 @@ void S9xReadConfig()
+@@ -246,11 +264,81 @@ void S9xReadConfig()
  	fclose(fp);
  }
  
@@ -3661,7 +3941,7 @@ index 70280c8..e4b5e92 100644
  	if (argc < 2) {
  		S9xUsage ();
  	}
-@@ -258,10 +344,27 @@ int main (int argc, char **argv)
+@@ -258,10 +346,27 @@ int main (int argc, char **argv)
  	ZeroMemory (&Settings, sizeof (Settings));
  
  	Settings.JoystickEnabled = FALSE;
@@ -3689,7 +3969,7 @@ index 70280c8..e4b5e92 100644
  	Settings.CyclesPercentage = 100;
  	Settings.DisableSoundEcho = FALSE;
  	Settings.APUEnabled = Settings.NextAPUEnabled = TRUE;
-@@ -277,20 +380,39 @@ int main (int argc, char **argv)
+@@ -277,20 +382,39 @@ int main (int argc, char **argv)
  	Settings.FrameTimePAL = 20000;
  	Settings.FrameTimeNTSC = 16667;
  	Settings.FrameTime = Settings.FrameTimeNTSC;
@@ -3732,7 +4012,7 @@ index 70280c8..e4b5e92 100644
  	Settings.ApplyCheats = TRUE;
  	Settings.TurboMode = FALSE;
  	Settings.TurboSkipFrames = 15;
-@@ -304,6 +426,19 @@ int main (int argc, char **argv)
+@@ -304,6 +428,19 @@ int main (int argc, char **argv)
  	printf("Rom filename: %s\n", rom_filename);
  
  	S9xReadConfig();
@@ -3752,7 +4032,7 @@ index 70280c8..e4b5e92 100644
  
  	Settings.HBlankStart = (256 * Settings.H_Max) / SNES_HCOUNTER_MAX;
  
-@@ -349,6 +484,9 @@ int main (int argc, char **argv)
+@@ -349,6 +486,9 @@ int main (int argc, char **argv)
  
  	if (rom_filename)
  	{
@@ -3762,7 +4042,27 @@ index 70280c8..e4b5e92 100644
  		if (!Memory.LoadROM (rom_filename))
  		{
  			char dir [_MAX_DIR + 1];
-@@ -600,8 +738,155 @@ void S9xExit()
+@@ -469,6 +609,9 @@ int main (int argc, char **argv)
+ 	uint32	JoypadSkip = 0;
+ #endif
+ 
++#ifdef ASP_BUILD
++	if (rom_filename) asp_resume(rom_filename);
++#endif
+ 	S9xSetSoundMute(FALSE);
+ 
+ #ifdef NETPLAY_SUPPORT
+@@ -586,6 +729,9 @@ void S9xExit()
+ #endif
+ 
+ 	S9xWriteConfig();
++#ifdef ASP_BUILD
++	asp_suspend_save();
++#endif
+ 	Memory.SaveSRAM (S9xGetFilename (".srm"));
+ 	//S9xSaveCheatFile (S9xGetFilename (".cht")); // not needed for embedded devices
+ 
+@@ -600,8 +746,155 @@ void S9xExit()
  }
  
  Uint16 sfc_key[256];
@@ -3918,7 +4218,7 @@ index 70280c8..e4b5e92 100644
  #ifdef CAANOO
  	keyssnes = SDL_JoystickOpen(0);
  #else
-@@ -641,6 +926,7 @@ void S9xInitInputDevices ()
+@@ -641,6 +934,7 @@ void S9xInitInputDevices ()
  	sfc_key[UP_1] = DINGOO_BUTTON_UP;
  	sfc_key[DOWN_1] = DINGOO_BUTTON_DOWN;
  #endif
@@ -3926,7 +4226,7 @@ index 70280c8..e4b5e92 100644
  
  	int i = 0;
  	char *envp, *j;
-@@ -691,6 +977,10 @@ const char *S9xGetSnapshotDirectory ()
+@@ -691,6 +985,10 @@ const char *S9xGetSnapshotDirectory ()
  	static char filename [PATH_MAX];
  	const char *snapshot;
  
@@ -3937,7 +4237,7 @@ index 70280c8..e4b5e92 100644
  	if (!(snapshot = getenv ("SNES9X_SNAPSHOT_DIR")) &&
  	!(snapshot = getenv ("SNES96_SNAPSHOT_DIR")))
  	{
-@@ -821,8 +1111,345 @@ bool8_32 S9xInitUpdate ()
+@@ -821,8 +1119,372 @@ bool8_32 S9xInitUpdate ()
  	return (TRUE);
  }
  
@@ -4152,6 +4452,27 @@ index 70280c8..e4b5e92 100644
 +#include "asp_cheats.h"
 +#define ASP_HELP_SYS "sfc"
 +#include "asp_help.h"
++#include "asp_extras.h"
++
++static int asp_game_running;
++static void asp_resume(const char *rom)
++{
++	const char *st;
++	asp_sus_setup(rom);
++	if ((st = asp_sus_take()) != NULL && !S9xUnfreezeGame(st))
++		fprintf(stderr, "asp: could not resume from %s\n", st);
++	asp_game_running = 1;
++}
++static void asp_suspend_save(void)
++{
++	if (!asp_game_running || !asp_sus_enabled()) return;
++	asp_game_running = 0;
++	SDL_PauseAudio(1);   /* no sound callback while the state is read out */
++	asp_notice("Saving your place", 0);
++	unlink(asp_sus_tmp);
++	if (S9xFreezeGame(asp_sus_tmp)) asp_sus_commit();
++	else unlink(asp_sus_tmp);
++}
 +#undef joy
 +#undef pad_mode
 +
@@ -4214,6 +4535,12 @@ index 70280c8..e4b5e92 100644
 +		asp_fb_flip_hold(0);
 +		if (quit_now) S9xExit();
 +	}
++	asp_fb_flip_hold(1);
++	switch (asp_extras_poll(asp_pad_mode ? (jb(10) || jb(9)) : jb(8), asp_joy)) {
++	case 1: S9xReset(); break;
++	case 2: S9xExit();
++	}
++	asp_fb_flip_hold(0);
 +	asp_frames_read++;
 +	if (at == -2) at = getenv("ASP_MANUAL_AT") ? atol(getenv("ASP_MANUAL_AT")) : -1;
 +	if (at >= 0 && asp_frames_read >= (unsigned long)at && asp_frames_read < (unsigned long)at + 2000) held = 1;
@@ -4283,7 +4610,7 @@ index 70280c8..e4b5e92 100644
  	uint32 spd = (Settings.SupportHiRes ? 256/2 : 0);
  	uint32 dpd = (screen->w - 256) / 2;
  	uint32 dpo = (screen->w - 256)/4 + (screen->h - 224)/2*screen->w/2;
-@@ -880,6 +1507,7 @@ bool8_32 S9xDeinitUpdate (int Width, int Height)
+@@ -880,6 +1542,7 @@ bool8_32 S9xDeinitUpdate (int Width, int Height)
  	SDL_UnlockSurface(screen);
  	SDL_Flip(screen);
  	return(TRUE);
@@ -4291,7 +4618,7 @@ index 70280c8..e4b5e92 100644
  }
  
  #ifndef _ZAURUS
-@@ -967,6 +1595,9 @@ void S9xToggleSoundChannel (int c)
+@@ -967,6 +1630,9 @@ void S9xToggleSoundChannel (int c)
  
  void S9xSyncSpeed () // called from S9xMainLoop in ../cpuexec.cpp
  {
@@ -4301,7 +4628,7 @@ index 70280c8..e4b5e92 100644
  #ifdef NETPLAY_SUPPORT
  	if (Settings.NetPlay && NetPlay.Connected)
  	{
-@@ -1089,6 +1720,37 @@ void S9xProcessEvents (bool8_32 block)
+@@ -1089,6 +1755,37 @@ void S9xProcessEvents (bool8_32 block)
  	{
  		switch(event.type)
  		{
@@ -4339,7 +4666,7 @@ index 70280c8..e4b5e92 100644
  #ifdef CAANOO
  			// CAANOO -------------------------------------------------------------
  			case SDL_JOYBUTTONDOWN:
-@@ -1116,6 +1778,13 @@ void S9xProcessEvents (bool8_32 block)
+@@ -1116,6 +1813,13 @@ void S9xProcessEvents (bool8_32 block)
  #else
  			//DINGOO ------------------------------------------------------
  			case SDL_KEYDOWN:
@@ -4353,7 +4680,7 @@ index 70280c8..e4b5e92 100644
  				keyssnes = SDL_GetKeyState(NULL);
  
  				//QUIT Emulator
-@@ -1188,7 +1857,68 @@ uint32 S9xReadJoypad (int which1)
+@@ -1188,7 +1892,68 @@ uint32 S9xReadJoypad (int which1)
  	if (which1 > 4)
  		return 0;
  
