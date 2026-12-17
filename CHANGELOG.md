@@ -7,6 +7,11 @@ which builds make it up.
 
 ## 2.3 (in progress) - 22 Nov 2026
 
+- Recently Played page (17 Dec): first in the system list, using the slot
+  Saturn freed. See `tools/recent/README.md`. First trial: only the NES entry
+  runs through the wrapper. Page art: genre style, amber field, pixel title
+  "RECENTLY PLAYED", sub "LAST 20 GAMES", cursor (150, 76, 10).
+
 - SNES `sfc_emu_p14`: the stick's sound device calls back in bursts (four
   buffers, then ~50 ms of nothing), and snes9x mixed inside the callback, so
   notes started and stopped between bursts were lost: chirpy sound effects.
