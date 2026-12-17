@@ -30,6 +30,9 @@ which builds make it up.
   Tried on the stick 17 Dec (Aladdin): page flipping made the picture
   flicker, so the card runs `page_flip=0`; the pan is evidently not taken up
   cleanly at the frame boundary.
+  Sound ring confirmed on the stick 17 Dec: sound effects fixed. Chrono
+  Trigger's rolling line comes and goes between launches (timing phase
+  against the panel), left as is.
 
 - Saves round (7 Dec): every console emulator now writes battery saves beside
   the old file, flushes, renames and syncs, so a power-off can neither cut a
